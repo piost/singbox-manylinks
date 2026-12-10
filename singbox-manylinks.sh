@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # sing-box 海量链接脚本 v3（自有仓库版：多协议 x 多用户，一台机器批量出链接）
-# v3 升级：新增 AnyTLS 协议（真 VPS 默认开，8444/TCP）、生成 base64 订阅文件 sub.txt、
+# v3.1 升级：五协议齐全（Reality/HY2/TUIC/AnyTLS/Vmess-WS），真 VPS 默认全开；生成 base64 订阅文件 sub.txt、
+# Vmess-WS 无域名时是明文握手（8080/TCP），只作备用/套 CDN 用，日常主用 Reality；VMESS_PORT=0 可关
 # 可选 INSTALL_SERVICE=1 装 systemd 开机自启；只从 sing-box 官方下载二进制，不拉任何第三方脚本/二进制
 # 链接数 = 协议数 x 用户数：默认 5 个用户，VPS 模式 3 协议 = 15 条，面板模式 2 协议 = 10 条
 # 用户数改 USERS_COUNT 即可（1-20），每个用户独立密码/UUID：分给不同设备或人、某条泄露了删那一行重启即可，不影响其他链接
@@ -56,10 +57,13 @@ HY2_PORT="${HY2_PORT:-443}"
 REALITY_PORT="${REALITY_PORT:-$HY2_PORT}"
 TUIC_PORT="${TUIC_PORT:-8443}"
 ANYTLS_PORT="${ANYTLS_PORT:-8444}"
+VMESS_PORT="${VMESS_PORT:-8080}"
 fi
 TUIC_PORT="${TUIC_PORT:-}"
 ANYTLS_PORT="${ANYTLS_PORT:-}"
 [ "$ANYTLS_PORT" = "0" ] && ANYTLS_PORT=""
+VMESS_PORT="${VMESS_PORT:-}"
+[ "$VMESS_PORT" = "0" ] && VMESS_PORT=""
 SERVER_ADDR="${SERVER_ADDR:-}"
 
 # UDP 协议之间不能共用端口（TUIC vs Hysteria2）
@@ -71,8 +75,8 @@ fi
 echo "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
 echo "sing-box 通用多链接部署"
 echo "模式：$MODE"
-echo "HY2-UDP:$HY2_PORT Reality-TCP:$REALITY_PORT TUIC-UDP:${TUIC_PORT:-未启用} AnyTLS-TCP:${ANYTLS_PORT:-未启用}"
-echo "📌 云厂商安全组需放行：$HY2_PORT(TCP+UDP)${TUIC_PORT:+ $TUIC_PORT(UDP)}${ANYTLS_PORT:+ $ANYTLS_PORT(TCP)}"
+echo "HY2-UDP:$HY2_PORT Reality-TCP:$REALITY_PORT TUIC-UDP:${TUIC_PORT:-未启用} AnyTLS-TCP:${ANYTLS_PORT:-未启用} VmessWS-TCP:${VMESS_PORT:-未启用}"
+echo "📌 云厂商安全组需放行：$HY2_PORT(TCP+UDP)${TUIC_PORT:+ $TUIC_PORT(UDP)}${ANYTLS_PORT:+ $ANYTLS_PORT(TCP)}${VMESS_PORT:+ $VMESS_PORT(TCP)}"
 echo "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
 
 # ---------------- 架构与下载 ----------------
@@ -177,6 +181,7 @@ build_users_json() {
             vless) frag="{ \"uuid\": \"${uuid}\", \"flow\": \"xtls-rprx-vision\" }" ;;
             tuic)  frag="{ \"uuid\": \"${uuid}\", \"password\": \"${tuicpass}\" }" ;;
             anytls) frag="{ \"name\": \"${name}\", \"password\": \"${tuicpass}\" }" ;;
+            vmess) frag="{ \"name\": \"${name}\", \"uuid\": \"${uuid}\", \"alterId\": 0 }" ;;
         esac
         if [ -z "$out" ]; then
             out="$frag"
@@ -188,7 +193,7 @@ build_users_json() {
 }
 
 write_config() {
-    local hy2_users vless_users tuic_users anytls_users inbounds
+    local hy2_users vless_users tuic_users anytls_users vmess_users inbounds
     hy2_users="$(build_users_json hy2)"
     vless_users="$(build_users_json vless)"
 
@@ -265,6 +270,19 @@ EOF
     }"
     fi
 
+    if [ -n "$VMESS_PORT" ]; then
+        vmess_users="$(build_users_json vmess)"
+        inbounds="${inbounds},
+    {
+      \"type\": \"vmess\",
+      \"tag\": \"vmess-in\",
+      \"listen\": \"::\",
+      \"listen_port\": ${VMESS_PORT},
+      \"users\": [${vmess_users}],
+      \"transport\": { \"type\": \"ws\", \"path\": \"/vmess\" }
+    }"
+    fi
+
     cat > config.json <<EOF
 {
   "log": { "level": "info", "timestamp": true },
@@ -289,11 +307,15 @@ echo "${ip:-YOUR_SERVER_IP_OR_DOMAIN}"
 
 print_links() {
     local addr="$1"
-    local name uuid hy2pass tuicpass count
+    local name uuid hy2pass tuicpass count vmess_json
     : > "$LINKS_FILE"
     while read -r name uuid hy2pass tuicpass; do
         echo "hysteria2://${hy2pass}@${addr}:${HY2_PORT}?sni=${SNI_HY2}&alpn=h3&insecure=1#HY2-${name}" >> "$LINKS_FILE"
         echo "vless://${uuid}@${addr}:${REALITY_PORT}?encryption=none&security=reality&sni=${SNI_REALITY}&fp=chrome&pbk=${REALITY_PUB}&sid=${REALITY_SID}&type=tcp&flow=xtls-rprx-vision#Reality-${name}" >> "$LINKS_FILE"
+        if [ -n "$VMESS_PORT" ]; then
+            vmess_json="{\"v\":\"2\",\"ps\":\"VmessWS-${name}\",\"add\":\"${addr}\",\"port\":\"${VMESS_PORT}\",\"id\":\"${uuid}\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"\",\"path\":\"/vmess\",\"tls\":\"\",\"sni\":\"\",\"alpn\":\"\"}"
+            echo "vmess://$(printf '%s' "$vmess_json" | base64 -w 0 2>/dev/null || printf '%s' "$vmess_json" | base64 | tr -d '\n')" >> "$LINKS_FILE"
+        fi
         if [ -n "$ANYTLS_PORT" ]; then
             echo "anytls://${tuicpass}@${addr}:${ANYTLS_PORT}?sni=${SNI_HY2}&insecure=1#AnyTLS-${name}" >> "$LINKS_FILE"
         fi

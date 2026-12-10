@@ -3,19 +3,20 @@
 一台机器批量出 VPN 链接：链接数 = 协议数 × 用户数，每个用户独立 UUID/密码，
 某条泄露了删掉 users.list 里那一行重启即可单独作废，不影响其他人。
 
-## 协议（v3）
+## 协议（v3.1，五协议）
 - VLESS + Reality（TCP，日常主用，借用 www.apple.com）
 - Hysteria2（UDP，提速）
 - TUIC v5（UDP，需第二个 UDP 端口）
-- AnyTLS（TCP，v3 新增，真 VPS 默认开 8444；ANYTLS_PORT=0 可关）
+- AnyTLS（TCP，真 VPS 默认开 8444；ANYTLS_PORT=0 可关）
+- Vmess-WS（TCP 8080，VMESS_PORT=0 可关；无域名时明文握手，只作备用/套 CDN，日常主用 Reality）
 
-默认 5 用户：真 VPS 4 协议 = 20 条；单端口面板机（检测到 SERVER_PORT）= Reality+HY2 共用端口号，2 协议 = 10 条。
+默认 5 用户：真 VPS 5 协议 = 25 条；单端口面板机（检测到 SERVER_PORT）= Reality+HY2 共用端口号，2 协议 = 10 条。
 
 ## 用法
-真 VPS 先在云厂商安全组放行 443(TCP+UDP)、8443(UDP)、8444(TCP)，然后：
+真 VPS 先在云厂商安全组放行 443(TCP+UDP)、8443(UDP)、8444(TCP)、8080(TCP)，然后：
 
     bash singbox-manylinks.sh                # 默认 5 用户，前台运行
-    USERS_COUNT=10 bash singbox-manylinks.sh # 10 用户 = 40 条
+    USERS_COUNT=10 bash singbox-manylinks.sh # 10 用户 = 50 条
     INSTALL_SERVICE=1 bash singbox-manylinks.sh  # 装 systemd 开机自启（需 root）
 
 链接生成在 links.txt（整段复制进 v2rayN 批量导入），base64 订阅在 sub.txt。
